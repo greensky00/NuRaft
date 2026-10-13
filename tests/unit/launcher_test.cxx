@@ -28,6 +28,7 @@ static int test_init_shared_port_basic() {
     raft_launcher launcher;
     ptr<logger> logger = nullptr;
     asio_service::options asio_opts;
+    asio_opts.header_version_ = 1;
 
     bool result = launcher.init_shared_port(10001, logger, asio_opts);
     CHK_TRUE(result);
@@ -42,11 +43,24 @@ static int test_init_shared_port_basic() {
     return 0;
 }
 
+static int test_init_shared_port_header_version_0_fails() {
+    // Header version 0 does not carry group ID
+    raft_launcher launcher;
+    ptr<logger> logger = nullptr;
+    asio_service::options asio_opts;
+
+    bool result = launcher.init_shared_port(10007, logger, asio_opts);
+    CHK_FALSE(result);
+    CHK_NULL(launcher.get_rpc_listener().get());
+    return 0;
+}
+
 static int test_get_raft_server_null_in_shared_mode() {
     // Test that get_raft_server returns null in shared port mode
     raft_launcher launcher;
     ptr<logger> logger = nullptr;
     asio_service::options asio_opts;
+    asio_opts.header_version_ = 1;
 
     launcher.init_shared_port(10002, logger, asio_opts);
 
@@ -62,6 +76,7 @@ static int test_double_init_fails() {
     raft_launcher launcher;
     ptr<logger> logger = nullptr;
     asio_service::options asio_opts;
+    asio_opts.header_version_ = 1;
 
     // First init
     bool result = launcher.init_shared_port(10003, logger, asio_opts);
@@ -80,6 +95,7 @@ static int test_get_server_null_before_add() {
     raft_launcher launcher;
     ptr<logger> logger = nullptr;
     asio_service::options asio_opts;
+    asio_opts.header_version_ = 1;
 
     launcher.init_shared_port(10005, logger, asio_opts);
 
@@ -95,6 +111,7 @@ static int test_remove_nonexistent_group() {
     raft_launcher launcher;
     ptr<logger> logger = nullptr;
     asio_service::options asio_opts;
+    asio_opts.header_version_ = 1;
 
     launcher.init_shared_port(10006, logger, asio_opts);
 
@@ -110,6 +127,7 @@ static int test_add_group_without_init_fails() {
     raft_launcher launcher;
     ptr<logger> logger = nullptr;
     asio_service::options asio_opts;
+    asio_opts.header_version_ = 1;
     raft_params params;
 
     // Don't call init_shared_port
@@ -127,6 +145,8 @@ int main(int argc, char** argv) {
     TestSuite ts;
 
     ts.doTest("init_shared_port basic", test_init_shared_port_basic);
+    ts.doTest("init_shared_port with header version 0 fails",
+              test_init_shared_port_header_version_0_fails);
     ts.doTest("get_raft_server null in shared mode", test_get_raft_server_null_in_shared_mode);
     ts.doTest("double init fails", test_double_init_fails);
     ts.doTest("get_server null before add", test_get_server_null_before_add);

@@ -21,6 +21,26 @@ limitations under the License.
 
 namespace nuraft {
 
+// RPC client factory that tags all requests with a fixed group ID,
+// so that peers of a Raft group in port sharing mode reach the same
+// group on the remote side.
+class group_aware_rpc_client_factory : public rpc_client_factory {
+public:
+    group_aware_rpc_client_factory(ptr<asio_service> svc, int32 group_id)
+        : svc_(svc)
+        , group_id_(group_id)
+        {}
+
+    virtual ptr<rpc_client> create_client(const std::string& endpoint) override {
+        return svc_->create_client(endpoint, group_id_);
+    }
+
+private:
+    ptr<asio_service> svc_;
+
+    int32 group_id_;
+};
+
 raft_launcher::raft_launcher()
     : asio_svc_(nullptr)
     , asio_listener_(nullptr)
@@ -70,6 +90,10 @@ bool raft_launcher::init_shared_port(int port_number,
         // Already initialized in legacy mode
         return false;
     }
+    if (asio_options.header_version_ < 1) {
+        // Header version 0 does not carry group ID.
+        return false;
+    }
 
     asio_svc_ = cs_new<asio_service>(asio_options, lg);
     asio_listener_ = asio_svc_->create_rpc_listener(port_number, lg);
@@ -81,7 +105,10 @@ bool raft_launcher::init_shared_port(int port_number,
     // Set dispatcher to listener
     asio_listener_->set_dispatcher(dispatcher_);
 
-    // Note: listen() will be called in init_with_group_id() when the first group is added
+    // Start listening without a default handler: each session is
+    // routed to its Raft group by the group ID in the request header.
+    ptr<msg_handler> no_handler;
+    asio_listener_->listen(no_handler);
 
     // Save logger for later use
     logger_ = lg;
@@ -109,6 +136,10 @@ ptr<raft_server> raft_launcher::init_with_group_id(int32 group_id,
         // Logger is required
         return nullptr;
     }
+    if (group_id <= 0) {
+        // Group ID 0 is reserved for requests without group ID.
+        return nullptr;
+    }
 
     std::lock_guard<std::mutex> l(servers_lock_);
 
@@ -119,7 +150,8 @@ ptr<raft_server> raft_launcher::init_with_group_id(int32 group_id,
 
     // Create context for this group with its own logger
     ptr<delayed_task_scheduler> scheduler = asio_svc_;
-    ptr<rpc_client_factory> rpc_cli_factory = asio_svc_;
+    ptr<rpc_client_factory> rpc_cli_factory =
+        cs_new<group_aware_rpc_client_factory>(asio_svc_, group_id);
 
     context* ctx = new context(smgr,
                                 sm,
@@ -145,12 +177,6 @@ ptr<raft_server> raft_launcher::init_with_group_id(int32 group_id,
 
     // Store server
     servers_[group_id] = server;
-
-    // If this is the first group, also set it as the handler
-    // for backward compatibility and to handle group_id == 0 messages
-    if (servers_.size() == 1) {
-        asio_listener_->listen(server);
-    }
 
     return server;
 }

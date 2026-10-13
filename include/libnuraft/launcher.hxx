@@ -70,9 +70,10 @@ public:
      *
      * @param port_number Shared port number for all Raft groups.
      * @param lg Logger for the launcher (not for individual groups).
-     * @param asio_options ASIO service options. For port sharing, consider
-     *        setting header_version_ to 1 to enable extended header format.
-     * @return `true` on success, `false` on error (e.g., already initialized).
+     * @param asio_options ASIO service options. `header_version_` must be 1,
+     *        as group ID is carried by the extended header format only.
+     * @return `true` on success, `false` on error (e.g., already initialized,
+     *         or `header_version_` is 0).
      */
     bool init_shared_port(int port_number,
                           ptr<logger> lg,
@@ -94,7 +95,8 @@ public:
      * - Each group has its own state machine and state manager
      * - Each group has its own logger for independent logging
      * - Groups are isolated from each other (no shared state)
-     * - The first group added will start the listener
+     * - Requests to peers are tagged with `group_id`, so all members of
+     *   a group should use the same `group_id` on their nodes
      *
      * Typical usage:
      *   raft_launcher launcher;
@@ -113,8 +115,8 @@ public:
      * @param params Raft parameters for this group.
      * @param opt Raft server initialization options.
      * @return Raft server instance on success, nullptr on failure.
-     *         Failure reasons: not in shared port mode, group_id already exists,
-     *         or required parameters are null.
+     *         Failure reasons: not in shared port mode, group_id is not
+     *         positive or already exists, or required parameters are null.
      */
     ptr<raft_server> init_with_group_id(int32 group_id,
                                          ptr<state_machine> sm,

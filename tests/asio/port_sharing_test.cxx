@@ -753,6 +753,102 @@ static int test_dynamic_group_management() {
 }
 
 // ============================================================================
+// Test 4: Group Routing
+// ============================================================================
+
+// Send a ping to the given group, and return the ID of the server
+// that responded, or -1 on error.
+static int ping_group(ptr<asio_service> asio_svc,
+                      const std::string& endpoint,
+                      int32 group_id)
+{
+    ptr<rpc_client> client = asio_svc->create_client(endpoint, group_id);
+    if (!client) return -1;
+
+    ptr<client_test_ctx> ctx = cs_new<client_test_ctx>();
+    ptr<req_msg> req = cs_new<req_msg>
+                       ( 0, msg_type::ping_request, 0, 0, 0, 0, 0 );
+    rpc_handler h = std::bind( client_response_handler,
+                               ctx,
+                               std::placeholders::_1,
+                               std::placeholders::_2 );
+    client->send(req, h, 5000);
+    ctx->ea_.wait_ms(5000);
+
+    if (!ctx->response_received_.load()) return -1;
+    return ctx->response_->get_src();
+}
+
+static int test_group_routing() {
+    reset_port_sharing_test_logs();
+
+    const int PORT = 21151;
+    const int NUM_GROUPS = 2;
+    std::string endpoint = "127.0.0.1:" + std::to_string(PORT);
+
+    ptr<raft_launcher> launcher = create_shared_port_launcher(PORT);
+    CHK_NONNULL(launcher.get());
+
+    // Each group has a different server ID, to identify
+    // which group responded.
+    std::vector<ptr<TestSm>> sms(NUM_GROUPS);
+    std::vector<ptr<TestMgr>> smgrs(NUM_GROUPS);
+    std::vector<ptr<logger_wrapper>> loggers(NUM_GROUPS);
+    for (int g = 0; g < NUM_GROUPS; g++) {
+        int group_id = g + 1;
+        int server_id = group_id * 11;
+        sms[g] = create_state_machine(group_id, server_id);
+        smgrs[g] = create_state_manager(group_id, server_id, "tcp://" + endpoint);
+        loggers[g] = cs_new<logger_wrapper>
+                     ( "./port_sharing_routing_g" + std::to_string(group_id) + ".log" );
+    }
+
+    // Group ID 0 is not allowed.
+    raft_params params = create_default_raft_params();
+    ptr<raft_server> sv0 =
+        launcher->init_with_group_id(0, sms[0], smgrs[0], loggers[0], params);
+    CHK_NULL(sv0.get());
+
+    for (int g = 0; g < NUM_GROUPS; g++) {
+        TestSuite::setInfo("g = %d", g);
+        ptr<raft_server> sv =
+            launcher->init_with_group_id(g + 1, sms[g], smgrs[g], loggers[g], params);
+        CHK_NONNULL(sv.get());
+    }
+
+    asio_service::options v1_opts;
+    v1_opts.header_version_ = 1;
+    v1_opts.thread_pool_size_ = 2;
+    ptr<logger_wrapper> client_logger =
+        cs_new<logger_wrapper>("./port_sharing_routing_client.log");
+    ptr<asio_service> v1_svc = cs_new<asio_service>(v1_opts, client_logger);
+
+    asio_service::options v0_opts;
+    v0_opts.thread_pool_size_ = 2;
+    ptr<asio_service> v0_svc = cs_new<asio_service>(v0_opts, client_logger);
+
+    // Each group should be reached by its own group ID.
+    CHK_EQ(11, ping_group(v1_svc, endpoint, 1));
+    CHK_EQ(22, ping_group(v1_svc, endpoint, 2));
+
+    // Unknown group, group ID 0, and version 0 header should be rejected,
+    // instead of being routed to an arbitrary group.
+    CHK_EQ(-1, ping_group(v1_svc, endpoint, 99));
+    CHK_EQ(-1, ping_group(v1_svc, endpoint, 0));
+    CHK_EQ(-1, ping_group(v0_svc, endpoint, 2));
+
+    // Removing the first group should not affect the others.
+    CHK_Z(launcher->remove_group(1));
+    CHK_EQ(-1, ping_group(v1_svc, endpoint, 1));
+    CHK_EQ(22, ping_group(v1_svc, endpoint, 2));
+
+    launcher->shutdown(1);
+    v1_svc->stop();
+    v0_svc->stop();
+    return 0;
+}
+
+// ============================================================================
 // Main
 // ============================================================================
 
@@ -761,7 +857,8 @@ int main(int argc, char** argv) {
 
     ts.doTest("multi-group shared port", test_multi_group_shared_port);
     ts.doTest("client with group id", test_client_with_group_id);
-    // ts.doTest("dynamic group management", test_dynamic_group_management);  // Temporarily disabled
+    ts.doTest("dynamic group management", test_dynamic_group_management);
+    ts.doTest("group routing", test_group_routing);
 
     return 0;
 }

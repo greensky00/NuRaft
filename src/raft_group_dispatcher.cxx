@@ -98,6 +98,15 @@ bool raft_group_dispatcher::group_exists(int32 group_id) const {
     return groups_.find(group_id) != groups_.end();
 }
 
+ptr<raft_server> raft_group_dispatcher::get_server(int32 group_id) const {
+    std::lock_guard<std::mutex> l(lock_);
+    auto it = groups_.find(group_id);
+    if (it == groups_.end()) {
+        return nullptr;
+    }
+    return it->second.server;
+}
+
 size_t raft_group_dispatcher::get_group_count() const {
     std::lock_guard<std::mutex> l(lock_);
     return groups_.size();

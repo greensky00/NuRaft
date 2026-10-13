@@ -355,6 +355,7 @@ public:
         , crc_from_msg_(0)
         , current_header_size_(0)
         , current_group_id_(0)
+        , session_group_id_(0)
     {
         p_tr( "asio rpc session created: %p. %s",
               this,
@@ -620,6 +621,11 @@ public:
 
 private:
     void invoke_connection_callback(bool is_open) {
+        if (!handler_) {
+            // Port sharing mode, and no request has been routed yet.
+            return;
+        }
+
         if (is_leader_ && src_id_ != handler_->get_leader()) {
             // Leader has been changed without closing session.
             is_leader_ = false;
@@ -638,6 +644,46 @@ private:
         handler_->invoke_callback
             ( is_open ? cb_func::ConnectionOpened : cb_func::ConnectionClosed,
               &cb_param );
+    }
+
+    /**
+     * Port sharing mode: find the Raft server of the group ID in the
+     * current request header, and bind this session to it. A session
+     * serves only one group, as each `asio_rpc_client` has a fixed group ID.
+     *
+     * @return `true` if the request can be processed by `handler_`.
+     */
+    bool route_to_group() {
+        ptr<raft_server> server = dispatcher_->get_server(current_group_id_);
+        if (!server) {
+            p_wn( "session %" PRIu64 " got request for unknown group %d "
+                  "from %s:%u",
+                  session_id_,
+                  current_group_id_,
+                  cached_address_.c_str(),
+                  cached_port_ );
+            return false;
+        }
+
+        if (!handler_) {
+            handler_ = server;
+            session_group_id_ = current_group_id_;
+            return true;
+        }
+
+        if (handler_ != server) {
+            // Different group from the one this session is bound to,
+            // or the group has been removed and re-added.
+            p_wn( "session %" PRIu64 " is bound to group %d, "
+                  "but got request for group %d from %s:%u",
+                  session_id_,
+                  session_group_id_,
+                  current_group_id_,
+                  cached_address_.c_str(),
+                  cached_port_ );
+            return false;
+        }
+        return true;
     }
 
     void close_socket() {
@@ -721,6 +767,11 @@ private:
                 this->stop();
                 return;
             }
+        }
+
+        if (dispatcher_ && !route_to_group()) {
+            this->stop();
+            return;
         }
 
         if (src_id_ == -1) {
@@ -864,21 +915,7 @@ private:
         }
 
         // === RAFT server processes the request here. ===
-        ptr<resp_msg> resp;
-
-        // If dispatcher is available and group_id is set, use dispatcher for routing
-        if (dispatcher_ && current_group_id_ != 0) {
-            resp = dispatcher_->dispatch(current_group_id_, *req);
-            if (!resp) {
-                p_wn("dispatcher returned null response for group_id %d", current_group_id_);
-                this->stop();
-                return;
-            }
-        } else {
-            // Use direct handler (non-port-sharing mode)
-            resp = raft_server_handler::process_req(handler_.get(), *req);
-        }
-
+        ptr<resp_msg> resp = raft_server_handler::process_req(handler_.get(), *req);
         if (!resp) {
             p_wn("no response is returned from raft message handler");
             this->stop();
@@ -964,8 +1001,12 @@ private:
             carried_data_size += result_code_size;
         }
 
-        // Determine header version and marker based on asio_service_options
-        int32 header_version = impl_->get_options().header_version_;
+        // Respond with the same header version as the request, so that
+        // the client can parse it regardless of this server's options.
+        // The next request is not read until this response is sent,
+        // so `current_*` are still those of `req`.
+        int32 header_version =
+            (current_header_size_ >= RPC_REQ_HEADER_SIZE_V1) ? 1 : 0;
         int32 group_id = current_group_id_;  // Use group_id from request header
 
         size_t header_size = RPC_RESP_HEADER_SIZE_V0;
@@ -1110,6 +1151,11 @@ private:
      * Used when sending responses to include the correct group_id.
      */
     int32 current_group_id_;
+
+    /**
+     * Port sharing mode: group ID that this session is bound to.
+     */
+    int32 session_group_id_;
 };
 
 // rpc listener implementation
@@ -1968,10 +2014,16 @@ private:
         int32 carried_data_size = bs.get_i32();
 
         // Read group_id for version 1 (stored in ASIO layer, not passed to resp_msg)
-        int32 group_id = 0;  // default for version 0
         if (marker == MARKER_RESP_V1) {
-            group_id = bs.get_i32();
-            // Note: group_id is now handled by ASIO layer, not passed to resp_msg
+            int32 group_id = bs.get_i32();
+            if (group_id != group_id_) {
+                std::string err_msg = sstrfmt( "group ID mismatch in response from "
+                                               "peer %d, %s:%s, expected %d, got %d")
+                                               .fmt( req->get_dst(), host_.c_str(),
+                                                     port_.c_str(), group_id_, group_id );
+                handle_error(req, err_msg, when_done);
+                return;
+            }
         }
         ptr<resp_msg> rsp
             ( cs_new<resp_msg>

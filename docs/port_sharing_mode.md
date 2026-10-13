@@ -23,6 +23,8 @@ asio_opts.header_version_ = 1;  // Enable extended header with group_id
 - `header_version_ = 0` (default): Standard header format, no group_id routing
 - `header_version_ = 1`: Extended header format with group_id for port sharing
 
+`init_shared_port` fails if `header_version_` is 0.
+
 ### API Methods
 
 The `raft_launcher` class provides the following methods for port sharing mode:
@@ -126,16 +128,22 @@ ptr<asio_service> asio_svc = cs_new<asio_service>(asio_opts);
 ptr<rpc_client> client = asio_svc->create_client("127.0.0.1:20000", 1);
 ```
 
+## Group ID
+
+- `group_id` must be greater than 0. `init_with_group_id` fails otherwise.
+- All members of a Raft group must use the same `group_id` on their nodes. Requests from a peer carry the `group_id` of the group that sent them, and are delivered to the group with the same `group_id` on the remote node.
+- In port sharing mode, requests without a `group_id` (version 0 header) or with an unknown `group_id` are rejected, and the connection is closed.
+
 ## Compatibility
 
-- Servers with `header_version_ = 1` can accept connections from both version 0 and version 1 clients
-- Servers with `header_version_ = 0` only accept version 0 clients
-- For rolling upgrades, deploy new code first (which supports both versions), then enable `header_version_ = 1`
+- Servers running this version accept both version 0 and version 1 requests, regardless of their own `header_version_`, and respond in the same version as the request.
+- Servers running an older version only accept version 0 requests.
+- For rolling upgrades, deploy new code first with `header_version_ = 0`, and enable `header_version_ = 1` only after all nodes are upgraded.
 
 ## Performance
 
 Port sharing has minimal overhead:
-- **Network**: Extended headers add ~19 bytes for requests, ~4 bytes for responses
+- **Network**: Extended headers add 4 bytes for both requests and responses
 - **CPU**: Group lookup is O(log N) where N is the number of groups
 - **Memory**: Negligible per-group overhead (~100 bytes)
 

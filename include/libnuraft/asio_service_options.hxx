@@ -317,9 +317,12 @@ struct asio_service_options {
      * only the legacy header format is used. When set to 1, the extended format
      * with group_id is used for port sharing functionality.
      *
-     * During rolling upgrade, old and new versions can coexist:
-     * - Old clients (version 0) can communicate with new servers (auto-detected by marker)
-     * - New clients (version 1) can communicate with old servers (marker 0x0/0x1)
+     * Regardless of this option, the server side accepts both versions
+     * (auto-detected by marker), and responds in the same version as the
+     * request. Old binaries only understand version 0, so set this option
+     * to 1 only after all nodes are upgraded.
+     *
+     * Port sharing mode (`raft_launcher::init_shared_port`) requires 1.
      */
     int32_t header_version_;
 };

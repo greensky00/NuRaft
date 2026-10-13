@@ -88,6 +88,14 @@ public:
     bool group_exists(int32 group_id) const;
 
     /**
+     * Get the Raft server of the given group.
+     *
+     * @param group_id  Group identifier
+     * @return          Raft server, or nullptr if group not found
+     */
+    ptr<raft_server> get_server(int32 group_id) const;
+
+    /**
      * Get the number of registered groups.
      *
      * @return  Number of groups
